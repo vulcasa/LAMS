@@ -447,6 +447,7 @@ def client_player():
     # WebCodecs/WASM 路径在 iPhone 上容易软件解码卡顿。
     native_video = bool(
         selected and is_mobile_request() and suffix in {".mp4", ".m4v", ".mov"}
+        and request.args.get("movi") not in ("1", "true", "yes")
     )
     return render_template(
         "pages/client_player.html",

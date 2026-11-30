@@ -79,6 +79,16 @@
   if (els.toggle) els.toggle.addEventListener('click', () => setPlaylist());
   if (els.backdrop) els.backdrop.addEventListener('click', () => setPlaylist(false));
   if (player) {
+    // iPhone Safari 对个别 HEVC/容器组合会直接报“媒体不受支持”。
+    // 原生 <video> 失败时自动切到 Movi 兼容路径（同一视频、同一 Range 源）。
+    if (player.tagName === 'VIDEO') {
+      player.addEventListener('error', function () {
+        const url = new URL(location.href);
+        if (url.searchParams.get('movi') === '1') return;
+        url.searchParams.set('movi', '1');
+        location.replace(url.toString());
+      }, {once: true});
+    }
     player.addEventListener('play', sendSession);
     player.addEventListener('pause', sendSession);
     player.addEventListener('seeked', sendSession);
