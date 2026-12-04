@@ -197,61 +197,83 @@ def _plain(obj):
 
 
 def _heartbeat_job(job_id: int, app) -> None:
-    """独立线程刷新 running 任务心跳，避免长网络请求期间被误判僵尸。"""
-    try:
-        with app.app_context():
-            db.session.execute(
+    """独立线程刷新 running 任务心跳。
+
+    关键：心跳线程不能碰 worker 线程的 SQLAlchemy scoped session / ORM 实例。
+    只使用自建 app context + 独立 engine 连接执行一条 SQL。
+    """
+    with app.app_context():
+        with db.engine.begin() as conn:
+            conn.execute(
                 text("UPDATE job SET heartbeat_at=:t WHERE id=:id AND status='running'"),
-                {"t": utcnow(), "id": job_id},
+                {"t": utcnow(), "id": int(job_id)},
             )
-            db.session.commit()
-    except Exception:  # noqa: BLE001 - 心跳失败不阻断业务
-        try:
-            db.session.rollback()
-        except Exception:
-            pass
 
 
 def run_job(job: Job, app):
-    kind = job.kind
+    # 在任何 commit/expire 之前固化标量，异常路径绝不再访问 ORM 实例。
+    job_id = int(job.id)
+    kind = str(job.kind)
     payload = json.loads(job.payload or "{}")
     handler = _handlers.get(kind)
     if handler is None:
-        _finish(job.id, "failed", error=f"未知任务类型: {kind}")
+        _finish(job_id, "failed", error=f"未知任务类型: {kind}")
         return
+
     heartbeat_stop = threading.Event()
     heartbeat_interval = max(2.0, float(app.config.get("JOB_HEARTBEAT_SECONDS", 10) or 10))
+
     def _heartbeat_loop():
-        while not heartbeat_stop.wait(heartbeat_interval):
-            _heartbeat_job(job.id, app)
+        try:
+            while not heartbeat_stop.wait(heartbeat_interval):
+                try:
+                    _heartbeat_job(job_id, app)
+                except Exception:  # noqa: BLE001 - 单次心跳失败不能杀死心跳线程
+                    log.exception("job %s heartbeat failed", job_id)
+        except Exception:  # noqa: BLE001 - 兜底，避免线程静默死亡
+            log.exception("job %s heartbeat loop crashed", job_id)
+
     heartbeat_thread = threading.Thread(
-        target=_heartbeat_loop, name=f"job-heartbeat-{job.id}", daemon=True
+        target=_heartbeat_loop, name=f"job-heartbeat-{job_id}", daemon=True
     )
     heartbeat_thread.start()
     try:
-        result = handler(app, job.id, payload, lambda done, msg="": _job_progress(job.id, done, msg))
-        if (lambda r: bool(r) and bool(r[1]))(_job_control(job.id)):
+        result = handler(app, job_id, payload, lambda done, msg="": _job_progress(job_id, done, msg))
+        control = _job_control(job_id)
+        if control and (bool(control[1]) or control[0] == "cancelled"):
             raise JobCancelled
         plain = _plain(result)
         # 业务函数可以返回 {"ok": False, ...} 表示"跑完了但没成功"（如盘点挂载失败）
         if isinstance(plain, dict) and plain.get("ok") is False:
             _finish(
-                job.id,
+                job_id,
                 "failed",
                 result=plain,
                 error=str(plain.get("message") or plain.get("error") or "任务未成功"),
             )
         else:
-            _finish(job.id, "done", result=plain)
+            _finish(job_id, "done", result=plain)
     except JobCancelled:
-        log.info("job %s (%s) cancelled by user", job.id, kind)
-        _finish(job.id, "cancelled", error="用户停止")
+        log.info("job %s (%s) cancelled by user", job_id, kind)
+        _safe_rollback()
+        _finish(job_id, "cancelled", error="用户停止")
     except Exception as exc:  # noqa: BLE001
-        log.exception("job %s (%s) failed", job.id, kind)
-        _finish(job.id, "failed", error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-3000:]}")
+        _safe_rollback()
+        log.exception("job %s (%s) failed", job_id, kind)
+        try:
+            _finish(job_id, "failed", error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-3000:]}")
+        except Exception:  # noqa: BLE001
+            log.exception("job %s finalize failed", job_id)
     finally:
         heartbeat_stop.set()
         heartbeat_thread.join(timeout=1.0)
+
+
+def _safe_rollback() -> None:
+    try:
+        db.session.rollback()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _finish(job_id: int, status: str, *, result=None, error: str | None = None):
@@ -761,7 +783,10 @@ def reap_stale_jobs(app) -> int:
             job.error = "用户停止（宽限期已过，强制结束）"
         else:
             job.status = "cancelled" if job.cancel_requested else "failed"
-            job.error = "执行线程失联（心跳超时，已自动结束）"
+            if job.heartbeat_at is None or job.started_at is None or job.heartbeat_at == job.started_at:
+                job.error = "心跳机制失效（心跳线程未写入），任务已自动结束"
+            else:
+                job.error = "执行线程失联（心跳超时，已自动结束）"
         job.finished_at = now
         job.worker_pid = None
         job.worker_thread = None

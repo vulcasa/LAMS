@@ -194,7 +194,7 @@ def test_reaper_marks_orphaned_running_job(app):
         assert jobs.reap_stale_jobs(app) == 1
         row = db.session.get(Job, job_id)
         assert row.status == "failed"
-        assert "心跳超时" in (row.error or "")
+        assert "心跳" in (row.error or "")
         assert row.finished_at is not None
 
 
@@ -230,3 +230,26 @@ def test_stop_running_job_force(app):
         row = db.session.get(Job, job_id)
         assert row.status == "cancelled"
         assert row.finished_at is not None
+
+
+def test_run_job_heartbeat_survives_handler_commits(app):
+    """心跳线程不能碰 worker session，且 commit/expire 后仍持续写心跳。"""
+    import time
+    from app.models import Job, utcnow
+
+    app.config["JOB_HEARTBEAT_SECONDS"] = 1
+
+    @jobs.register("_test_heartbeat_commit")
+    def _handler(app_, job_id, payload, progress):
+        db.session.commit()  # 模拟 handler 中的 commit，使 Job ORM 实例过期
+        time.sleep(2.4)
+        return {"ok": True}
+
+    with app.app_context():
+        jid = jobs.enqueue("_test_heartbeat_commit", {})
+        job = jobs._claim_next()
+        jobs.run_job(job, app)
+        row = db.session.get(Job, jid)
+        assert row.status == "done"
+        assert row.heartbeat_at is not None
+        assert row.heartbeat_at > row.started_at

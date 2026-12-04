@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.15 — 2026-12-04
+
+### 心跳线程回归修复
+
+- 心跳线程不再访问 worker 的 ORM Job 实例/session；
+- 启动前固化 `job_id`，心跳使用独立 engine 连接纯 SQL 更新；
+- 修复 commit/expire 导致 `Working outside of application context`；
+- 修复 session 被心跳线程污染后 `_finish` 不执行、任务留下 running；
+- 异常路径先 rollback 再落终态；
+- reaper 区分“心跳机制失效”和“执行线程失联”。
+
+
 ## v1.1.14 — 2026-12-04
 
 ### 后台任务可靠性
