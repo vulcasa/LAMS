@@ -179,3 +179,54 @@ def test_claim_next_does_not_start_second_frame_batch_while_one_running(app):
         # 上一批结束后，下一批才能被领取
         claimed = jobs._claim_next()
         assert claimed is not None and claimed.id == next_frame.id
+
+
+def test_reaper_marks_orphaned_running_job(app):
+    from datetime import timedelta
+    from app.models import Job, utcnow
+
+    with app.app_context():
+        old = utcnow() - timedelta(minutes=10)
+        row = Job(kind="cover_fill", payload="{}", status="running",
+                  started_at=old, heartbeat_at=old)
+        db.session.add(row); db.session.commit()
+        job_id = row.id
+        assert jobs.reap_stale_jobs(app) == 1
+        row = db.session.get(Job, job_id)
+        assert row.status == "failed"
+        assert "心跳超时" in (row.error or "")
+        assert row.finished_at is not None
+
+
+def test_reaper_force_cancels_after_stop_grace(app):
+    from datetime import timedelta
+    from app.models import Job, utcnow
+
+    with app.app_context():
+        old = utcnow() - timedelta(minutes=10)
+        row = Job(kind="cover_fill", payload="{}", status="running",
+                  started_at=old, heartbeat_at=old, cancel_requested=True,
+                  stop_requested_at=old)
+        db.session.add(row); db.session.commit()
+        job_id = row.id
+        jobs.reap_stale_jobs(app)
+        row = db.session.get(Job, job_id)
+        assert row.status == "cancelled"
+        assert "强制结束" in (row.error or "")
+
+
+def test_stop_running_job_force(app):
+    from app.models import Job
+    from app.db import db
+
+    with app.app_context():
+        row = Job(kind="cover_fill", payload="{}", status="running")
+        db.session.add(row); db.session.commit()
+        job_id = row.id
+    r = app.test_client().post(f"/api/jobs/{job_id}/stop", json={"force": True})
+    assert r.status_code == 200
+    assert r.get_json()["status"] == "cancelled"
+    with app.app_context():
+        row = db.session.get(Job, job_id)
+        assert row.status == "cancelled"
+        assert row.finished_at is not None

@@ -272,7 +272,18 @@ def stop_job(job_id):
         job.error = "用户停止"
         db.session.commit()
         return jsonify({"ok": True, "status": "cancelled"})
+    data = request.get_json(silent=True) or {}
+    force = bool(data.get("force"))
+    if force:
+        job.status = "cancelled"
+        job.cancel_requested = True
+        job.finished_at = utcnow()
+        job.error = "用户强制结束"
+        db.session.commit()
+        return jsonify({"ok": True, "status": "cancelled", "forced": True})
     job.cancel_requested = True
+    if job.stop_requested_at is None:
+        job.stop_requested_at = utcnow()
     job.message = (job.message or "") + "（正在停止…）"
     db.session.commit()
     return jsonify({"ok": True, "status": job.status, "stopping": True})

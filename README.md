@@ -3,8 +3,8 @@
 [![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-3.x-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
-[![Version](https://img.shields.io/badge/version-1.1.13-blue)]()
-[![Tests](https://img.shields.io/badge/tests-868%20passed-brightgreen)](#测试)
+[![Version](https://img.shields.io/badge/version-1.1.14-blue)]()
+[![Tests](https://img.shields.io/badge/tests-871%20passed-brightgreen)](#测试)
 
 **LAMS** 是一个自托管的个人 AV 归档管理系统，用来把 **NAS 热数据** 与 **LTO 磁带冷数据** 统一编目、检索、播放和备份。
 
@@ -128,7 +128,7 @@
 | 磁带 | 内置开源 LTFS（编译进镜像） |
 | 媒体工具 | ffmpeg / ffprobe（仅用于抽帧、缩略图等，不用于播放转码） |
 
-当前测试：**868 passed**。
+当前测试：**871 passed**。
 
 ---
 
@@ -575,7 +575,7 @@ data/
 .venv/bin/python -m pytest tests/ -q
 ```
 
-当前：**868 passed**。
+当前：**871 passed**。
 
 测试覆盖：
 
@@ -596,6 +596,7 @@ data/
 
 | 版本 | 日期 | 主要更新 |
 |---|---|---|
+| v1.1.14 | 2026-12-04 | 任务心跳/reaper、停止宽限期、强制结束僵尸任务 |
 | v1.1.13 | 2026-11-19 | iPhone 原生视频失败时自动回退 Movi 兼容播放 |
 | v1.1.12 | 2026-11-19 | 修复移动端下载拦截；iPhone MP4/MOV 改用原生视频硬解 |
 | v1.1.11 | 2026-11-18 | 抽帧中断恢复按目标帧数重建，避免跳过或超出数量 |

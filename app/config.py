@@ -36,6 +36,10 @@ class Config:
     # 后台 worker（应用内线程；生产也可用 scripts/worker.py）
     WORKER_ENABLED = _bool("AVLIB_WORKER", True)
     WORKER_POLL_SECONDS = float(os.environ.get("AVLIB_WORKER_POLL", "1.5"))
+    JOB_HEARTBEAT_SECONDS = float(os.environ.get("AVLIB_JOB_HEARTBEAT", "10"))
+    JOB_STALE_SECONDS = float(os.environ.get("AVLIB_JOB_STALE", "120"))
+    JOB_STOP_GRACE_SECONDS = float(os.environ.get("AVLIB_JOB_STOP_GRACE", "60"))
+    JOB_REAP_INTERVAL_SECONDS = float(os.environ.get("AVLIB_JOB_REAP_INTERVAL", "15"))
 
     # --- 文件源 ---
     # 冒号分隔的 NAS 根目录列表，容器内路径

@@ -347,6 +347,11 @@ class Job(db.Model):
     created_at = Column(DateTime, default=utcnow, nullable=False)
     started_at = Column(DateTime)
     finished_at = Column(DateTime)
+    # 执行者心跳/归属：用于运行期识别“假 running”僵尸任务
+    heartbeat_at = Column(DateTime)
+    worker_pid = Column(Integer)
+    worker_thread = Column(String(64))
+    stop_requested_at = Column(DateTime)
 
     __table_args__ = (Index("ix_job_status_id", "status", "id"),)
 

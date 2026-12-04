@@ -8,9 +8,11 @@
 """
 import json
 import logging
+import os
 import threading
 import time
 import traceback
+from datetime import timedelta
 from dataclasses import asdict, is_dataclass
 
 from sqlalchemy import text
@@ -119,10 +121,12 @@ def _claim_next():
     job_id = row[0]
     res = db.session.execute(
         text(
-            "UPDATE job SET status='running', started_at=:t "
+            "UPDATE job SET status='running', started_at=:t, heartbeat_at=:t, "
+            "worker_pid=:pid, worker_thread=:thread, stop_requested_at=NULL "
             "WHERE id=:id AND status='pending'"
         ),
-        {"t": utcnow(), "id": job_id},
+        {"t": utcnow(), "id": job_id, "pid": os.getpid(),
+         "thread": threading.current_thread().name},
     )
     db.session.commit()
     if res.rowcount != 1:
@@ -170,8 +174,8 @@ def _progress(job_id: int, done: int, message: str = ""):
     for attempt in range(4):
         try:
             db.session.execute(
-                text("UPDATE job SET progress=:p, message=:m WHERE id=:id"),
-                {"p": int(done or 0), "m": message, "id": job_id},
+                text("UPDATE job SET progress=:p, message=:m, heartbeat_at=:hb WHERE id=:id"),
+                {"p": int(done or 0), "m": message, "id": job_id, "hb": utcnow()},
             )
             db.session.commit()
             return
@@ -192,6 +196,22 @@ def _plain(obj):
     return obj
 
 
+def _heartbeat_job(job_id: int, app) -> None:
+    """独立线程刷新 running 任务心跳，避免长网络请求期间被误判僵尸。"""
+    try:
+        with app.app_context():
+            db.session.execute(
+                text("UPDATE job SET heartbeat_at=:t WHERE id=:id AND status='running'"),
+                {"t": utcnow(), "id": job_id},
+            )
+            db.session.commit()
+    except Exception:  # noqa: BLE001 - 心跳失败不阻断业务
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+
+
 def run_job(job: Job, app):
     kind = job.kind
     payload = json.loads(job.payload or "{}")
@@ -199,6 +219,15 @@ def run_job(job: Job, app):
     if handler is None:
         _finish(job.id, "failed", error=f"未知任务类型: {kind}")
         return
+    heartbeat_stop = threading.Event()
+    heartbeat_interval = max(2.0, float(app.config.get("JOB_HEARTBEAT_SECONDS", 10) or 10))
+    def _heartbeat_loop():
+        while not heartbeat_stop.wait(heartbeat_interval):
+            _heartbeat_job(job.id, app)
+    heartbeat_thread = threading.Thread(
+        target=_heartbeat_loop, name=f"job-heartbeat-{job.id}", daemon=True
+    )
+    heartbeat_thread.start()
     try:
         result = handler(app, job.id, payload, lambda done, msg="": _job_progress(job.id, done, msg))
         if (lambda r: bool(r) and bool(r[1]))(_job_control(job.id)):
@@ -220,6 +249,9 @@ def run_job(job: Job, app):
     except Exception as exc:  # noqa: BLE001
         log.exception("job %s (%s) failed", job.id, kind)
         _finish(job.id, "failed", error=f"{type(exc).__name__}: {exc}\n{traceback.format_exc()[-3000:]}")
+    finally:
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=1.0)
 
 
 def _finish(job_id: int, status: str, *, result=None, error: str | None = None):
@@ -227,6 +259,9 @@ def _finish(job_id: int, status: str, *, result=None, error: str | None = None):
     for attempt in range(5):
         job = db.session.get(Job, job_id)
         if job is None:
+            return
+        # 已被 reaper/强制停止写入终态时，迟到的 handler 不能把 cancelled 改回 done
+        if job.status in ("cancelled", "failed") and status != job.status:
             return
         job.status = status
         job.finished_at = utcnow()
@@ -705,6 +740,38 @@ def recover_stale_jobs(app) -> int:
         return 0
 
 
+def reap_stale_jobs(app) -> int:
+    """运行期清理假 running：心跳超时 / 停止宽限期已过。
+
+    返回被清理的任务数。服务启动时的 recover_stale_jobs 仍负责全量清理。
+    """
+    now = utcnow()
+    stale_cutoff = now - timedelta(seconds=float(app.config.get("JOB_STALE_SECONDS", 120) or 120))
+    stop_cutoff = now - timedelta(seconds=float(app.config.get("JOB_STOP_GRACE_SECONDS", 60) or 60))
+    rows = Job.query.filter(Job.status == "running").all()
+    reaped = 0
+    for job in rows:
+        stopped = bool(job.cancel_requested and job.stop_requested_at and job.stop_requested_at <= stop_cutoff)
+        heartbeat = job.heartbeat_at or job.started_at or job.created_at
+        stale = bool(heartbeat and heartbeat <= stale_cutoff)
+        if not stopped and not stale:
+            continue
+        if stopped:
+            job.status = "cancelled"
+            job.error = "用户停止（宽限期已过，强制结束）"
+        else:
+            job.status = "cancelled" if job.cancel_requested else "failed"
+            job.error = "执行线程失联（心跳超时，已自动结束）"
+        job.finished_at = now
+        job.worker_pid = None
+        job.worker_thread = None
+        reaped += 1
+    if reaped:
+        db.session.commit()
+        log.warning("reaper: 清理 %s 个失联/停止超时任务", reaped)
+    return reaped
+
+
 def start_worker(app):
     global _started, _threads, _thread
     if _started:
@@ -747,6 +814,17 @@ def start_worker(app):
         thread.start()
         _threads.append(thread)
     _thread = _threads[0]
+
+    def _reaper_loop():
+        interval = max(3.0, float(app.config.get("JOB_REAP_INTERVAL_SECONDS", 15) or 15))
+        while not _stop.wait(interval):
+            try:
+                with app.app_context():
+                    reap_stale_jobs(app)
+            except Exception:  # noqa: BLE001
+                log.exception("job reaper error")
+
+    threading.Thread(target=_reaper_loop, name="avlib-job-reaper", daemon=True).start()
     try:
         from app.services import media_watch
 

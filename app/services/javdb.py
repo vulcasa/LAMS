@@ -1087,6 +1087,9 @@ def refresh_covers(
                 db.session.commit()
             except Exception:  # noqa: BLE001
                 db.session.rollback()
+            # 失败分支也必须回调进度/取消检查，否则整批失败时 stop 永远不生效。
+            if progress:
+                progress(index, f"补封面 {index}/{len(titles)}（未命中）")
             continue
         _clear_javdb_miss(title)
         if detail.cover_url and detail.cover_url != (title.cover_url or ""):

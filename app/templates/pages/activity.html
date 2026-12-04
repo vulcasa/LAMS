@@ -153,7 +153,8 @@ function card(j) {
   const sub = [j.message, prog].filter(Boolean).join(' · ');
   const pctLabel = pct === null ? '' : `<span class="act-pct">${pct}%</span>`;
   const actions = stopping
-    ? '<span class="badge review">停止中…</span>'
+    ? `<span class="badge review">停止中…</span>
+       <button class="btn small" onclick="jobControl(${j.id}, 'stop', true)">强制结束</button>`
     : `<span class="act-actions">
          <button class="btn" onclick="jobControl(${j.id}, '${paused ? 'resume' : 'pause'}')">${paused ? '开始' : '暂停'}</button>
          <button class="btn" onclick="jobControl(${j.id}, 'stop')">停止</button>
@@ -173,8 +174,11 @@ function card(j) {
   </div>`;
 }
 
-async function jobControl(jobId, action) {
-  const r = await fetch('/api/jobs/' + jobId + '/' + action, { method: 'POST' });
+async function jobControl(jobId, action, force) {
+  const r = await fetch('/api/jobs/' + jobId + '/' + action, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(force ? {force: true} : {}),
+  });
   const data = await r.json().catch(() => ({}));
   if (!r.ok || data.ok === false) {
     await avlib.alert(data.error || '操作失败', '任务控制失败');

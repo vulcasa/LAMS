@@ -53,6 +53,10 @@ COLUMN_MIGRATIONS = {
     ],
     "job": [
         ("cancel_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("heartbeat_at", "DATETIME"),
+        ("worker_pid", "INTEGER"),
+        ("worker_thread", "TEXT"),
+        ("stop_requested_at", "DATETIME"),
     ],
     "media_source": [
         ("smb_host", "TEXT"),
